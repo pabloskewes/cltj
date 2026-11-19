@@ -17,6 +17,9 @@
 #   THRESHOLD   min. children to hash a node (default 1000)
 #   THRESHOLDS  extra thresholds to try, e.g. "100 300 3000 10000 100000"; each one adds a
 #               variant hc-t<N> (index <work>/data.txt.hcltj-t<N>) to the ones being run
+#   EF_THRESHOLDS  Elias-Fano thresholds to try besides 1024, e.g. "64 256 4096 16384 65536";
+#               each adds cltj-ef-t<N> and xcltj-ef-t<N> (binaries build-/bench-query-{x,}cltj-ef-t<N>
+#               in UP, compiled with CLTJ_EF_LONG=N)
 #   VARIANTS    subset to run, among: hc hc-nohash hc-orig cltj xcltj cltj-ef xcltj-ef
 #
 # Indices already present in <work> are reused (delete them to rebuild). Results go to
@@ -24,7 +27,7 @@
 # the repetitions are interleaved across variants. Summarize with hcltj-compare.py.
 
 set -e
-if [ $# -lt 3 ]; then sed -n 2,25p "$0"; exit 1; fi
+if [ $# -lt 3 ]; then sed -n 2,28p "$0"; exit 1; fi
 WORK=$1; DATA=$2; QUERIES=$3
 REPS=${4:-3}; LIMITS=${5:-"1000 0"}; TIMEOUT=${6:-600}
 NEW=${NEW:-./build/bench}; THRESHOLD=${THRESHOLD:-1000}
@@ -66,8 +69,9 @@ want hc-nohash && build_hc hc-nohash "$NEW" "$IN.hcltj-nohash" -t 4000000000
 if want hc-orig; then
     if [ -n "$ORIG" ]; then build_hc hc-orig "$ORIG" "$IN.hcltj-orig" -t "$THRESHOLD"; else log "skip hc-orig: ORIG unset"; fi
 fi
-for V in cltj xcltj cltj-ef xcltj-ef; do
-    want $V || continue
+for N in $EF_THRESHOLDS; do VARIANTS="$VARIANTS cltj-ef-t$N xcltj-ef-t$N"; done
+for V in $VARIANTS; do
+    case $V in cltj|xcltj|cltj-ef|xcltj-ef|cltj-ef-t*|xcltj-ef-t*) ;; *) continue ;; esac
     if [ -z "$UP" ] || [ ! -x "$UP/build-$V" ] || [ ! -x "$UP/bench-query-$V" ]; then
         log "skip $V: no binaries in UP='$UP'"; continue
     fi
