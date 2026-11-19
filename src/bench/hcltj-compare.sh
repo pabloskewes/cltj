@@ -15,6 +15,8 @@
 #   ORIG  the same two binaries built from Pablo's branch, unpatched   (default: unset, skipped)
 #   UP    build-{cltj,xcltj,cltj-ef,xcltj-ef} and bench-query-{...} of the patched upstream tree
 #   THRESHOLD   min. children to hash a node (default 1000)
+#   THRESHOLDS  extra thresholds to try, e.g. "100 300 3000 10000 100000"; each one adds a
+#               variant hc-t<N> (index <work>/data.txt.hcltj-t<N>) to the ones being run
 #   VARIANTS    subset to run, among: hc hc-nohash hc-orig cltj xcltj cltj-ef xcltj-ef
 #
 # Indices already present in <work> are reused (delete them to rebuild). Results go to
@@ -22,7 +24,7 @@
 # the repetitions are interleaved across variants. Summarize with hcltj-compare.py.
 
 set -e
-if [ $# -lt 3 ]; then sed -n 2,23p "$0"; exit 1; fi
+if [ $# -lt 3 ]; then sed -n 2,25p "$0"; exit 1; fi
 WORK=$1; DATA=$2; QUERIES=$3
 REPS=${4:-3}; LIMITS=${5:-"1000 0"}; TIMEOUT=${6:-600}
 NEW=${NEW:-./build/bench}; THRESHOLD=${THRESHOLD:-1000}
@@ -56,6 +58,10 @@ build_hc() {  # name bindir index extra-args...
 }
 
 want hc && build_hc hc "$NEW" "$IN.hcltj" -t "$THRESHOLD"
+for T in $THRESHOLDS; do
+    VARIANTS="$VARIANTS hc-t$T"
+    build_hc "hc-t$T" "$NEW" "$IN.hcltj-t$T" -t "$T"
+done
 want hc-nohash && build_hc hc-nohash "$NEW" "$IN.hcltj-nohash" -t 4000000000
 if want hc-orig; then
     if [ -n "$ORIG" ]; then build_hc hc-orig "$ORIG" "$IN.hcltj-orig" -t "$THRESHOLD"; else log "skip hc-orig: ORIG unset"; fi

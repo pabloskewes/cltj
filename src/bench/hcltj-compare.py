@@ -121,7 +121,10 @@ def main():
         csv.write("limit;query;shape;variant;results;ns\n")
     for lim in sorted(runs, key=lambda x: (x == 0, x)):
         R = runs[lim]
-        vs = [v for v in ORDER if v in R] + sorted(v for v in R if v not in ORDER)
+        def thr(v):
+            m = re.match(r"hc-t(\d+)$", v)
+            return (0, int(m.group(1)), v) if m else (1, 0, v)
+        vs = [v for v in ORDER if v in R] + sorted((v for v in R if v not in ORDER), key=thr)
         qs = sorted(set.intersection(*[set(R[v]) for v in vs]))
         print(f"\n## limit {lim if lim else 'none'} ({len(qs)} queries in all variants)\n")
         fin = [q for q in qs if all(R[v][q][1] < tmo for v in vs)]
