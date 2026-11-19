@@ -718,6 +718,13 @@ class ltj_iterator_metatrie_hash_rb {
 
     std::vector<uint64_t> seek_all(var_type x_j) {
         std::vector<uint64_t> results;
+        seek_all(x_j, results);
+        return results;
+    }
+
+    //! seek_all into a caller-owned buffer (cleared first), so that a reused buffer does not allocate
+    void seek_all(var_type x_j, std::vector<uint64_t>& results) {
+        results.clear();
         size_type t_i;
         // TODO: duplicated from original iterator logic; keep behavior for now, deduplicate with resolve_trie().
         if (m_nfixed == 2 && m_status_i == 1) {
@@ -741,19 +748,19 @@ class ltj_iterator_metatrie_hash_rb {
         uint32_t cnt = trie->children(parent());
         size_type beg = trie->first_child(parent());
         const size_type r = parent_r();
+        results.reserve(cnt);
         if (trie->node_has_hash(parent(), r)) {
             // Children of a hashed node come in MPHF slot order, not in increasing order.
             auto cur = trie->hash_keys(parent(), r);
             while (cur.next())
                 results.emplace_back(cur.key());
             assert(results.size() == cnt && "cursor must emit deg(parent) keys");
-            return results;
+            return;
         }
         const size_type off = trie->deleted_before(parent(), r);
         for (auto i = beg; i < beg + cnt; ++i) {
             results.emplace_back(trie->plain_label(i, off));
         }
-        return results;
     }
 };
 

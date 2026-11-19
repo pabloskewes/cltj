@@ -20,6 +20,8 @@
 #ifndef RING_LTJ_ALGORITHM_HASH_HPP
 #define RING_LTJ_ALGORITHM_HASH_HPP
 
+#include <array>
+#include <type_traits>
 #include <cassert>
 #include <functional>
 #include <stdexcept>
@@ -70,6 +72,34 @@ class ltj_algorithm_hash {
     bool m_is_empty = false;
     uint64_t m_steps = 0;  // search calls, to read the clock only every 4096 of them
     std::vector<IntersectionStats> m_stats;
+    std::vector<std::vector<uint64_t>> m_seek_bufs;  // seek_all results, per depth
+    // m_var_to_iterators[v], cached by variable (nodes of an unordered_map do not move), so that
+    // search() does not hash per call; reset whenever the map is copied, moved or swapped.
+    std::array<vector<ltj_iter_type*>*, 256> m_itrs_of{};
+
+    template <typename It, typename = void>
+    struct has_seek_all_into : std::false_type {};
+    template <typename It>
+    struct has_seek_all_into<
+        It,
+        std::void_t<decltype(std::declval<It&>().seek_all(std::declval<var_type>(), std::declval<std::vector<uint64_t>&>()))>>
+        : std::true_type {};
+
+    //! seek_all into a reused buffer when the iterator supports it
+    static void seek_all_into(ltj_iter_type* it, var_type x_j, std::vector<uint64_t>& out) {
+        if constexpr (has_seek_all_into<ltj_iter_type>::value)
+            it->seek_all(x_j, out);
+        else
+            out = it->seek_all(x_j);
+    }
+
+    vector<ltj_iter_type*>& itrs_of(var_type v) {
+        static_assert(sizeof(var_type) == 1, "m_itrs_of is indexed by an 8-bit variable id");
+        auto*& p = m_itrs_of[static_cast<uint8_t>(v)];
+        if (!p)
+            p = &m_var_to_iterators[v];
+        return *p;
+    }
     cltj::query::QueryTracer<cltj::TRACE_QUERY> m_tracer{"query_traces"};
     std::function<void(const IntersectionStats&)> m_stats_sink;
 
@@ -92,6 +122,7 @@ class ltj_algorithm_hash {
         m_iterators = o.m_iterators;
         m_var_to_iterators = o.m_var_to_iterators;
         m_is_empty = o.m_is_empty;
+        m_itrs_of.fill(nullptr);
         m_stats = o.m_stats;
     }
 
@@ -191,6 +222,8 @@ class ltj_algorithm_hash {
             m_iterators = move(o.m_iterators);
             m_var_to_iterators = move(o.m_var_to_iterators);
             m_is_empty = o.m_is_empty;
+            m_itrs_of.fill(nullptr);
+            o.m_itrs_of.fill(nullptr);
             m_stats = move(o.m_stats);
         }
         return *this;
@@ -203,6 +236,8 @@ class ltj_algorithm_hash {
         std::swap(m_iterators, o.m_iterators);
         std::swap(m_var_to_iterators, o.m_var_to_iterators);
         std::swap(m_is_empty, o.m_is_empty);
+        m_itrs_of.fill(nullptr);
+        o.m_itrs_of.fill(nullptr);
         std::swap(m_stats, o.m_stats);
     }
 
@@ -293,11 +328,14 @@ class ltj_algorithm_hash {
             var_type x_j = m_veo.next();
             // cout << "Variable: " << (uint64_t) x_j << endl;
             // cout << (uint64_t) x_j << endl;
-            vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+            vector<ltj_iter_type*>& itrs = itrs_of(x_j);
             bool ok;
             if (itrs.size() == 1 && itrs[0]->in_last_level()) {  // Lonely variables
                 // cout << "Seeking (last level)" << endl;
-                auto results = itrs[0]->seek_all(x_j);
+                if (m_seek_bufs.size() <= j)
+                    m_seek_bufs.resize(j + 1);
+                auto& results = m_seek_bufs[j];  // one buffer per depth, reused across calls
+                seek_all_into(itrs[0], x_j, results);
                 cltj::query::CandidateFrame<TRACE_QUERY, tuple_type> frame(
                     m_tracer, "lonely", j, x_j, tuple
                 );
@@ -415,11 +453,14 @@ class ltj_algorithm_hash {
             var_type x_j = m_veo.next();
             // cout << "Variable: " << (uint64_t) x_j << endl;
             // cout << (uint64_t) x_j << endl;
-            vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+            vector<ltj_iter_type*>& itrs = itrs_of(x_j);
             bool ok;
             if (itrs.size() == 1 && itrs[0]->in_last_level()) {  // Lonely variables
                 // cout << "Seeking (last level)" << endl;
-                auto results = itrs[0]->seek_all(x_j);
+                if (m_seek_bufs.size() <= j)
+                    m_seek_bufs.resize(j + 1);
+                auto& results = m_seek_bufs[j];  // one buffer per depth, reused across calls
+                seek_all_into(itrs[0], x_j, results);
                 if constexpr (COLLECT_QUERY_STATS) {
                     IntersectionStats stats;
                     stats.variable_id = x_j;
@@ -458,10 +499,15 @@ class ltj_algorithm_hash {
                         sorted_itrs.push_back(iter);
                 }
 
-                // Children sizes, needed only by the pure hash path (and the stats)
+                // Children sizes, needed only by the pure hash path, the mixed-min path and the stats
                 std::vector<size_type> children_sizes;
                 size_type min_idx = 0;
-                if (sorted_itrs.empty() || COLLECT_QUERY_STATS || TRACE_QUERY) {
+#ifdef LTJ26_MIXED_MIN
+                constexpr bool mixed_min = true;
+#else
+                constexpr bool mixed_min = false;
+#endif
+                if (sorted_itrs.empty() || (mixed_min && !hashed_itrs.empty()) || COLLECT_QUERY_STATS || TRACE_QUERY) {
                     children_sizes.resize(itrs.size());
                     for (size_type i = 0; i < itrs.size(); ++i) {
                         children_sizes[i] = itrs[i]->children(state_for(itrs[i], x_j));
@@ -770,7 +816,7 @@ class ltj_algorithm_hash {
    */
 
     value_type seek(const var_type x_j, value_type c = -1) {
-        vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+        vector<ltj_iter_type*>& itrs = itrs_of(x_j);
         return seek_on_iterators(x_j, itrs, c);
     }
 

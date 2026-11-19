@@ -61,7 +61,9 @@ public:
     bool is_bound;
   } info_var_type;
 
-  typedef list<size_type> list_type;
+  // Unbound variables, in no particular order (ties are broken by pos): a vector, so that
+  // binding and unbinding a variable do not allocate.
+  typedef vector<size_type> list_type;
   typedef typename list_type::iterator list_iterator_type;
 
   typedef struct {
@@ -75,7 +77,12 @@ public:
   typedef veo_trait_t veo_trait_type;
   typedef unordered_map<var_type, vector<ltj_iter_type *>>
       var_to_iterators_type;
-  typedef stack<version_type> versions_type;
+  // Weight updates of every level, flattened: level k owns m_updates[m_version_start[k] ..
+  // m_version_start[k+1]), so down() and up() do not allocate once the vectors have grown.
+  struct versions_type {
+    vector<update_type> m_updates;
+    vector<size_type> m_version_start;
+  };
   typedef stack<size_type> bound_type;
 
 private:
@@ -262,8 +269,8 @@ public:
       size_type min_pos = *min_iter;
       m_var_info[min_pos].is_bound = true;
       m_bound.emplace(min_pos);
-      m_not_bound.erase(min_iter
-      ); // Remove the variable from a list of unbound variables
+      *min_iter = m_not_bound.back(); // Remove the variable from the unbound ones
+      m_not_bound.pop_back();
       ++m_index;
       return m_var_info[min_pos].name;
     } else {
@@ -279,7 +286,7 @@ public:
 
       auto pos_last = m_bound.top();
       const auto &related = m_var_info[pos_last].related;
-      version_type version;
+      m_versions.m_version_start.push_back(m_versions.m_updates.size());
       for (const auto &rel : related) { // Iterates on the related variables
         const auto pos = m_hash_table_position[rel];
         if (!m_var_info[pos].is_bound) {
@@ -302,22 +309,23 @@ public:
 
           if (u) {
             update_type update{pos, m_var_info[pos].weight};
-            version.emplace_back(update); // Store an update
+            m_versions.m_updates.push_back(update); // Store an update
             m_var_info[pos].weight = min_w;
           }
         }
       }
-      m_versions.emplace(version); // Add the updates to versions
     }
   };
 
   inline void up() {
     if (m_index - 1 < m_var_info.size()) {                 // No lonely
-      for (const update_type &update : m_versions.top()) { // Restart the
-                                                           // weights
+      const size_type b = m_versions.m_version_start.back();
+      for (size_type k = m_versions.m_updates.size(); k-- > b;) { // Restart the weights
+        const update_type &update = m_versions.m_updates[k];
         m_var_info[update.pos].weight = update.w;
       }
-      m_versions.pop();
+      m_versions.m_updates.resize(b);
+      m_versions.m_version_start.pop_back();
     }
   };
 

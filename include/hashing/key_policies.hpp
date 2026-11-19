@@ -116,6 +116,7 @@ struct QuotientKey {
     std::array<uint64_t, 3> biases_{};
     std::array<uint64_t, 3> segment_starts_{};
     std::array<uint64_t, 3> div_m_{};  // fastmod::computeM_u32(p_j): exact y / p_j for 32-bit y
+    std::array<uint64_t, 3> inv_shoup_{};  // floor(inv_multipliers_[j] * 2^64 / p_j), for (inv * t) mod p_j
 
     void bind_context(const KeyInitContext& ctx) {
         // Cache parameters; the quotienting logic defines how they are used.
@@ -125,8 +126,12 @@ struct QuotientKey {
         multipliers_ = ctx.multipliers;
         biases_ = ctx.biases;
         segment_starts_ = ctx.segment_starts;
-        for (size_t j = 0; j < 3; ++j)
+        for (size_t j = 0; j < 3; ++j) {
             inv_multipliers_[j] = mod_inverse(multipliers_[j], primes_[j]);
+            inv_shoup_[j] = primes_[j] > 1
+                ? static_cast<uint64_t>((static_cast<unsigned __int128>(inv_multipliers_[j]) << 64) / primes_[j])
+                : 0;
+        }
     }
 
     /**
@@ -153,7 +158,13 @@ struct QuotientKey {
         // TODO: create utilites? modsub and modadd (?)
         if (t >= p)
             t -= p;  // single correction instead of modulo
-        const uint64_t r = (inv_multipliers_[j] * t) % p;
+        // Shoup's modular multiplication: with w = floor(inv * 2^64 / p) and t < p, the estimate
+        // floor(t * w / 2^64) of floor(inv * t / p) is short by at most 1, so one correction suffices.
+        const uint64_t qe = static_cast<uint64_t>((static_cast<unsigned __int128>(t) * inv_shoup_[j]) >> 64);
+        uint64_t r = inv_multipliers_[j] * t - qe * p;
+        if (r >= p)
+            r -= p;
+        assert(r == (inv_multipliers_[j] * t) % p);
 
         return static_cast<uint32_t>(quotients_[idx] * p + r);
     }
