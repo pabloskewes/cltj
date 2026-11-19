@@ -21,6 +21,20 @@ from collections import defaultdict
 ORDER = ["hc", "hc-nohash", "hc-orig", "cltj", "xcltj", "cltj-ef", "xcltj-ef"]
 
 
+def qtype(q):
+    """Types of the CompactLTJ paper: I = one triple pattern, II = one join variable
+    (a variable in more than one pattern), III = the rest."""
+    pats = [p.split() for p in q.strip().rstrip(".").split(" . ") if p.strip()]
+    if len(pats) == 1:
+        return "I"
+    occ = defaultdict(int)
+    for p in pats:
+        for t in set(p):
+            if t.startswith("?"):
+                occ[t] += 1
+    return "II" if sum(1 for c in occ.values() if c > 1) <= 1 else "III"
+
+
 def shape(q):
     pats = [p.split() for p in q.strip().rstrip(".").split(" . ") if p.strip()]
     n = len(pats)
@@ -124,20 +138,22 @@ def main():
             mb = f"{sizes[v] / 2**20:.1f}" if v in sizes else "-"
             print(f"| {v} | {mb} | {sum(ts) / 1e9:.2f} | {sum(ts) / len(ts) / 1e6:.3f} | {statistics.median(ts) / 1e6:.3f} "
                   f"| {to} | {g:.3f} | {sum(x < 1 for x in r)}/{len(r)} |")
-        by = defaultdict(list)
-        for q in fin:
-            by[shape(queries[q]) if q < len(queries) else "?"].append(q)
-        print(f"\nBy shape: geometric mean of time / {base} (median ms in parentheses)\n")
-        print("| shape | n | " + " | ".join(vs) + " |")
-        print("|---|---|" + "---|" * len(vs))
-        for s in sorted(by):
-            cells = []
-            for v in vs:
-                r = [R[v][q][1] / max(R[base][q][1], 1) for q in by[s]]
-                g = math.exp(sum(math.log(max(x, 1e-9)) for x in r) / len(r))
-                med = statistics.median(R[v][q][1] for q in by[s]) / 1e6
-                cells.append(f"{g:.2f} ({med:.2f})")
-            print(f"| {s} | {len(by[s])} | " + " | ".join(cells) + " |")
+        for label, cls in (("type (I, II, III)", qtype), ("shape", shape)):
+            by = defaultdict(list)
+            for q in fin:
+                by[cls(queries[q]) if q < len(queries) else "?"].append(q)
+            print(f"\nBy {label}: geometric mean of time / {base}; median ms; total s\n")
+            print("| class | n | " + " | ".join(vs) + " |")
+            print("|---|---|" + "---|" * len(vs))
+            for s in sorted(by):
+                cells = []
+                for v in vs:
+                    r = [R[v][q][1] / max(R[base][q][1], 1) for q in by[s]]
+                    g = math.exp(sum(math.log(max(x, 1e-9)) for x in r) / len(r))
+                    med = statistics.median(R[v][q][1] for q in by[s]) / 1e6
+                    tot = sum(R[v][q][1] for q in by[s]) / 1e9
+                    cells.append(f"{g:.2f}; {med:.2f}; {tot:.2f}")
+                print(f"| {s} | {len(by[s])} | " + " | ".join(cells) + " |")
         if csv:
             for q in qs:
                 for v in vs:
