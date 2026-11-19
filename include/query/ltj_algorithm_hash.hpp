@@ -68,9 +68,22 @@ class ltj_algorithm_hash {
     vector<ltj_iter_type> m_iterators;
     var_to_iterators_type m_var_to_iterators;
     bool m_is_empty = false;
+    uint64_t m_steps = 0;  // search calls, to read the clock only every 4096 of them
     std::vector<IntersectionStats> m_stats;
     cltj::query::QueryTracer<cltj::TRACE_QUERY> m_tracer{"query_traces"};
     std::function<void(const IntersectionStats&)> m_stats_sink;
+
+    //! Fixed-capacity list of iterators, kept on the stack in the search
+    struct iter_list {
+        ltj_iter_type* a[64];
+        size_type n = 0;
+        void push_back(ltj_iter_type* x) { a[n++] = x; }
+        size_type size() const { return n; }
+        bool empty() const { return n == 0; }
+        ltj_iter_type* operator[](size_type i) const { return a[i]; }
+        ltj_iter_type* const* begin() const { return a; }
+        ltj_iter_type* const* end() const { return a + n; }
+    };
 
     void copy(const ltj_algorithm_hash& o) {
         m_ptr_triple_patterns = o.m_ptr_triple_patterns;
@@ -257,8 +270,8 @@ class ltj_algorithm_hash {
         const size_type limit_results = 0,
         const size_type timeout_seconds = 0
     ) {
-        //(Optional) Check timeout
-        if (timeout_seconds > 0) {
+        //(Optional) Check timeout, reading the clock only every 4096 calls
+        if (timeout_seconds > 0 && (++m_steps & 0xFFF) == 0) {
             time_point_type stop = chrono::high_resolution_clock::now();
             auto sec = chrono::duration_cast<chrono::seconds>(stop - start).count();
             if (sec > timeout_seconds) {
@@ -368,8 +381,8 @@ class ltj_algorithm_hash {
         const size_type limit_results = 0,
         const size_type timeout_seconds = 0
     ) {
-        //(Optional) Check timeout
-        if (timeout_seconds > 0) {
+        //(Optional) Check timeout, reading the clock only every 4096 calls
+        if (timeout_seconds > 0 && (++m_steps & 0xFFF) == 0) {
             time_point_type stop = chrono::high_resolution_clock::now();
             auto sec = chrono::duration_cast<chrono::seconds>(stop - start).count();
             if (sec > timeout_seconds) {
@@ -435,13 +448,26 @@ class ltj_algorithm_hash {
                     m_veo.up();
                 }
             } else {
-                // Compute children sizes
-                std::vector<size_type> children_sizes(itrs.size());
+                // Partition iterators by whether their current node supports hash
+                // (on the stack: this runs at every node of the search).
+                iter_list sorted_itrs, hashed_itrs;
+                for (ltj_iter_type* iter : itrs) {
+                    if (iter->current_node_has_hash(x_j))
+                        hashed_itrs.push_back(iter);
+                    else
+                        sorted_itrs.push_back(iter);
+                }
+
+                // Children sizes, needed only by the pure hash path (and the stats)
+                std::vector<size_type> children_sizes;
                 size_type min_idx = 0;
-                for (size_type i = 0; i < itrs.size(); ++i) {
-                    children_sizes[i] = itrs[i]->children(state_for(itrs[i], x_j));
-                    if (children_sizes[i] < children_sizes[min_idx])
-                        min_idx = i;
+                if (sorted_itrs.empty() || COLLECT_QUERY_STATS || TRACE_QUERY) {
+                    children_sizes.resize(itrs.size());
+                    for (size_type i = 0; i < itrs.size(); ++i) {
+                        children_sizes[i] = itrs[i]->children(state_for(itrs[i], x_j));
+                        if (children_sizes[i] < children_sizes[min_idx])
+                            min_idx = i;
+                    }
                 }
 
                 IntersectionStats stats;
@@ -449,15 +475,6 @@ class ltj_algorithm_hash {
                     stats.variable_id = x_j;
                     stats.depth = j;
                     stats.list_sizes.assign(children_sizes.begin(), children_sizes.end());
-                }
-
-                // Partition iterators by whether their current node supports hash.
-                std::vector<ltj_iter_type*> sorted_itrs, hashed_itrs;
-                for (ltj_iter_type* iter : itrs) {
-                    if (iter->current_node_has_hash(x_j))
-                        hashed_itrs.push_back(iter);
-                    else
-                        sorted_itrs.push_back(iter);
                 }
 
                 if (sorted_itrs.empty()) {
@@ -672,10 +689,11 @@ class ltj_algorithm_hash {
     /**
    * @brief Checks whether candidate @p c is contained in all hashed iterators.
    */
+    template <class list_t>
     bool candidate_in_hashed_iterators(
         const var_type x_j,
         const value_type c,
-        const vector<ltj_iter_type*>& hashed_itrs,
+        const list_t& hashed_itrs,
         ltj_iter_type* skip = nullptr
     ) {
         for (ltj_iter_type* iter : hashed_itrs) {
@@ -690,10 +708,11 @@ class ltj_algorithm_hash {
     /**
    * @brief Positions hashed iterators at candidate @p c so down() can descend.
    */
+    template <class list_t>
     void position_hashed_iterators(
         const var_type x_j,
         const value_type c,
-        const vector<ltj_iter_type*>& hashed_itrs,
+        const list_t& hashed_itrs,
         ltj_iter_type* skip = nullptr
     ) {
         for (ltj_iter_type* iter : hashed_itrs) {
@@ -710,7 +729,8 @@ class ltj_algorithm_hash {
    * @param c     Lower bound candidate. If unknown, use -1 to start from the minimum
    * @return      The next constant in the intersection, or 0 if the intersection is empty
    */
-    value_type seek_on_iterators(const var_type x_j, const vector<ltj_iter_type*>& itrs, value_type c = -1) {
+    template <class list_t>
+    value_type seek_on_iterators(const var_type x_j, const list_t& itrs, value_type c = -1) {
         value_type c_i, c_prev = 0, i = 0, n_ok = 0;
 
         while (true) {
