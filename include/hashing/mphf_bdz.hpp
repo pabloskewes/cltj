@@ -92,6 +92,11 @@ class MPHF {
     static constexpr int MAX_RETRIES = 10;
     static constexpr uint64_t SEED = 0xC1A0ULL;
     uint8_t retry_count_;  // Number of retries used in last build (stored for serialization)
+    uint8_t w_ = 32;  // keys are below 2^w_; they are mixed with premix_w over w_ bits
+#ifndef CLTJ_MIX_SLACK
+#define CLTJ_MIX_SLACK 8
+#endif
+    static constexpr uint32_t MIX_SLACK = CLTJ_MIX_SLACK;
     uint32_t last_peeled_ = 0;  // Edges peeled in last try_build (for tracing)
 
     // Fallback system
@@ -167,7 +172,7 @@ class MPHF {
         }
 
         uint32_t slot() const { return slot_; }
-        uint32_t key() const { return unpremix32(mixed_key_); }
+        uint32_t key() const { return unpremix_w(mixed_key_, mphf_->w_); }
     };
 
     MPHF()
@@ -204,6 +209,18 @@ class MPHF {
         n_ = keys.size();
         if (n_ == 0)
             return false;
+        uint32_t max_key = 0;
+        for (auto k : keys)
+            max_key = std::max(max_key, k);
+        // Mixing width: the bits of the keys, but at least MIX_SLACK bits above the segment size,
+        // so that y / p_k takes enough values: with y close to p, the residues of y modulo the
+        // three (close) primes are correlated and peeling fails.
+        {
+            uint32_t w = max_key ? 32 - __builtin_clz(max_key) : 1;
+            const uint64_t seg = compute_target_segment();
+            const uint32_t wmin = 64 - __builtin_clzll(seg) + MIX_SLACK;
+            w_ = static_cast<uint8_t>(std::min<uint32_t>(32, std::max(w, wmin)));
+        }
 
         for (int retry = 0; retry < MAX_RETRIES; ++retry) {
             retry_count_ = retry;
@@ -219,6 +236,8 @@ class MPHF {
     }
 
     uint32_t n() const { return n_; }
+    uint32_t w() const { return w_; }
+    size_t quotient_bits() const { return key_policy_.size_in_bytes() * 8; }
     uint32_t m() const { return m_; }
     int retry_count() const { return retry_count_; }
     uint32_t n_peeled() const { return n_peeled_; }
@@ -284,6 +303,7 @@ class MPHF {
             written_bytes += sdsl::write_member(delta_byte, out, child, "prime_delta_" + std::to_string(k));
         }
         written_bytes += sdsl::write_member(retry_count_, out, child, "retry_count_");
+        written_bytes += sdsl::write_member(w_, out, child, "w_");
 
         // Hash coefficients a_k, b_k.
         for (int k = 0; k < 3; ++k) {
@@ -327,6 +347,7 @@ class MPHF {
             primes_[k] = target_segment + delta;
         }
         sdsl::read_member(retry_count_, in);
+        sdsl::read_member(w_, in);
 
         // Hash coefficients a_k, b_k.
         for (int k = 0; k < 3; ++k) {
@@ -419,7 +440,7 @@ class MPHF {
         uint32_t max_mixed_key = 0;
         if constexpr (KeyPolicy::needs_input_stats) {
             for (auto k : keys) {
-                uint32_t mixed_key = premix32(k);
+                uint32_t mixed_key = premix_w(k, w_);
                 if (mixed_key > max_mixed_key)
                     max_mixed_key = mixed_key;
             }
@@ -482,6 +503,8 @@ class MPHF {
     template <typename K = KeyPolicy>
     std::enable_if_t<K::supports_contains, std::pair<bool, uint32_t>> locate(uint32_t key) const {
         if (n_ == 0)
+            return {false, 0};
+        if (w_ < 32 && (key >> w_))  // above the universe of the keys: premix_w would fold it
             return {false, 0};
 
         auto triple = compute_triple(key);
@@ -817,7 +840,7 @@ class MPHF {
      * operates on that mixed value (not the original key) so that quotienting remains valid.
      */
     Triple compute_triple(uint32_t key) const {
-        uint32_t mixed_key = premix32(key);
+        uint32_t mixed_key = premix_w(key, w_);
         return Triple(
             mixed_key, hash_function(mixed_key, 0), hash_function(mixed_key, 1), hash_function(mixed_key, 2)
         );

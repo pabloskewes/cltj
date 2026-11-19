@@ -48,5 +48,38 @@ inline constexpr uint32_t unpremix32(uint32_t x) noexcept {
     return x;
 }
 
+/**
+ * @brief Bijective mixer on w-bit integers (1 <= w <= 32); premix_w(x, 32) == premix32(x).
+ *
+ * Same steps as premix32, modulo 2^w and with shift s = ceil(w/2): multiplying by an odd
+ * constant is a bijection modulo 2^w, and x ^ (x >> s) is its own inverse when 2s >= w.
+ * Keys below 2^w stay below 2^w, so the quotient of a mixed key by p needs only about
+ * w - log2(p) bits instead of 32 - log2(p).
+ */
+inline constexpr uint32_t premix_w(uint32_t x, uint32_t w) noexcept {
+    const uint64_t m = (w >= 32) ? 0xFFFFFFFFULL : ((uint64_t(1) << w) - 1);
+    const uint32_t s = (w + 1) / 2;
+    uint64_t y = x;
+    y ^= y >> s;
+    y = (y * 0x45d9f3bULL) & m;
+    y ^= y >> s;
+    y = (y * 0x45d9f3bULL) & m;
+    y ^= y >> s;
+    return static_cast<uint32_t>(y);
+}
+
+//! Inverse of premix_w (0x119de1f3 is the inverse of 0x45d9f3b modulo 2^32, so also modulo 2^w).
+inline constexpr uint32_t unpremix_w(uint32_t x, uint32_t w) noexcept {
+    const uint64_t m = (w >= 32) ? 0xFFFFFFFFULL : ((uint64_t(1) << w) - 1);
+    const uint32_t s = (w + 1) / 2;
+    uint64_t y = x;
+    y ^= y >> s;
+    y = (y * 0x119de1f3ULL) & m;
+    y ^= y >> s;
+    y = (y * 0x119de1f3ULL) & m;
+    y ^= y >> s;
+    return static_cast<uint32_t>(y);
+}
+
 }  // namespace hashing
 }  // namespace cltj
