@@ -23,7 +23,7 @@ class StepTableRbOverlay : public OverlayPolicy<StepTableRbOverlay> {
   public:
     typedef uint64_t size_type;
 
-    static constexpr uint8_t format_version = 5;
+    static constexpr uint8_t format_version = 6;
     static constexpr bool drops_root_labels = true;
 
   private:
@@ -58,7 +58,7 @@ class StepTableRbOverlay : public OverlayPolicy<StepTableRbOverlay> {
 
     void on_plain_node(size_type, size_type) {}
 
-    void finalize(const sdsl::bit_vector&, uint32_t) {}
+    void finalize(const sdsl::bit_vector& bv, uint32_t t) { m_steps.finalize(bv, t); }
 
     void bind(const sdsl::bit_vector&) {}
 

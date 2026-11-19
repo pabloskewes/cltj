@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <sdsl/int_vector.hpp>
+#include <sdsl/util.hpp>
 #include <stdexcept>
 #include <vector>
 
@@ -22,14 +24,38 @@ class StepTableOverlay : public OverlayPolicy<StepTableOverlay> {
   public:
     typedef uint64_t size_type;
 
-    static constexpr uint8_t format_version = 3;
+    static constexpr uint8_t format_version = 4;
 
   private:
     std::vector<uint32_t> m_hashed_start;
     std::vector<uint32_t> m_cum_deleted;
+    // O(1) rank: blocks of 2^m_shift positions, with 2^m_shift <= the smallest gap between
+    // consecutive hashed starts, so a block holds at most one of them; m_blk[b] is the number
+    // of hashed starts below b * 2^m_shift.
+    uint8_t m_shift = 0;
+    sdsl::int_vector<> m_blk;
 
     size_type rank(size_type v) const {
-        return std::lower_bound(m_hashed_start.begin(), m_hashed_start.end(), v) - m_hashed_start.begin();
+        const size_type k = m_blk[v >> m_shift];
+        return k + (k < m_hashed_start.size() && m_hashed_start[k] < v);
+    }
+
+    void build_blocks(size_type louds_len) {
+        size_type gap = louds_len + 1;
+        for (size_type r = 1; r < m_hashed_start.size(); ++r)
+            gap = std::min<size_type>(gap, m_hashed_start[r] - m_hashed_start[r - 1]);
+        m_shift = 0;
+        while (m_shift < 62 && (size_type(2) << m_shift) <= gap)
+            ++m_shift;
+        const size_type nb = (louds_len >> m_shift) + 2;
+        m_blk = sdsl::int_vector<>(nb, 0, 64);
+        size_type k = 0;
+        for (size_type b = 0; b < nb; ++b) {
+            while (k < m_hashed_start.size() && m_hashed_start[k] < (b << m_shift))
+                ++k;
+            m_blk[b] = k;
+        }
+        sdsl::util::bit_compress(m_blk);
     }
 
     static size_t serialize_u32s(const std::vector<uint32_t>& vec, std::ostream& out) {
@@ -54,6 +80,8 @@ class StepTableOverlay : public OverlayPolicy<StepTableOverlay> {
     void swap(StepTableOverlay& o) {
         m_hashed_start.swap(o.m_hashed_start);
         m_cum_deleted.swap(o.m_cum_deleted);
+        std::swap(m_shift, o.m_shift);
+        m_blk.swap(o.m_blk);
     }
 
     bool has_dict(size_type v) const { return has_dict(v, rank(v)); }
@@ -83,7 +111,7 @@ class StepTableOverlay : public OverlayPolicy<StepTableOverlay> {
 
     void on_plain_node(size_type, size_type) {}
 
-    void finalize(const sdsl::bit_vector&, uint32_t) {}
+    void finalize(const sdsl::bit_vector& bv, uint32_t) { build_blocks(bv.size()); }
 
     void bind(const sdsl::bit_vector&) {}
 
@@ -104,13 +132,19 @@ class StepTableOverlay : public OverlayPolicy<StepTableOverlay> {
         sdsl::structure_tree_node* cd = sdsl::structure_tree::add_child(child, "cum_deleted", "std::vector<uint32_t>");
         size_t cd_bytes = serialize_u32s(m_cum_deleted, out);
         sdsl::structure_tree::add_size(cd, cd_bytes);
-        sdsl::structure_tree::add_size(child, hs_bytes + cd_bytes);
-        return hs_bytes + cd_bytes;
+        size_t bk_bytes = sdsl::write_member(m_shift, out, child, "blk_shift");
+        bk_bytes += m_blk.serialize(out, child, "blk_rank");
+        sdsl::structure_tree::add_size(child, hs_bytes + cd_bytes + bk_bytes);
+        return hs_bytes + cd_bytes + bk_bytes;
     }
 
     void load(std::istream& in) {
         load_u32s(m_hashed_start, in);
         load_u32s(m_cum_deleted, in);
+        sdsl::read_member(m_shift, in);
+        m_blk.load(in);
+        if (!in)
+            throw std::runtime_error("StepTableOverlay::load: truncated stream");
     }
 
     OverlaySizeBreakdown get_size_breakdown() const {
@@ -118,6 +152,7 @@ class StepTableOverlay : public OverlayPolicy<StepTableOverlay> {
         b.components = {
             {"hashed_start", sizeof(uint64_t) + m_hashed_start.size() * sizeof(uint32_t)},
             {"cum_deleted",  sizeof(uint64_t) + m_cum_deleted.size() * sizeof(uint32_t) },
+            {"blk_rank",     sizeof(m_shift) + sdsl::size_in_bytes(m_blk)                },
         };
         return b;
     }
