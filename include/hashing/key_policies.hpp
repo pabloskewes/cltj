@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <fastmod.h>
 #include <vector>
 #include <limits>
 
@@ -114,10 +115,13 @@ struct QuotientKey {
     std::array<uint64_t, 3> inv_multipliers_{};  // a_j^-1 modulo p_j, only used to reconstruct
     std::array<uint64_t, 3> biases_{};
     std::array<uint64_t, 3> segment_starts_{};
+    std::array<uint64_t, 3> div_m_{};  // fastmod::computeM_u32(p_j): exact y / p_j for 32-bit y
 
     void bind_context(const KeyInitContext& ctx) {
         // Cache parameters; the quotienting logic defines how they are used.
         primes_ = ctx.primes;
+        for (size_t j = 0; j < 3; ++j)
+            div_m_[j] = primes_[j] > 1 ? fastmod::computeM_u32(static_cast<uint32_t>(primes_[j])) : 0;
         multipliers_ = ctx.multipliers;
         biases_ = ctx.biases;
         segment_starts_ = ctx.segment_starts;
@@ -192,7 +196,7 @@ struct QuotientKey {
 
         // Check quotient: by biyectivity, B[v]=1 filter already guarantees rest matches.
         const uint64_t q_stored = quotients_[idx];
-        const uint64_t q_query = mixed_key / p;
+        const uint64_t q_query = p > 1 ? fastmod::fastdiv_u32(mixed_key, div_m_[j]) : mixed_key;
 
         return q_query == q_stored;
     }

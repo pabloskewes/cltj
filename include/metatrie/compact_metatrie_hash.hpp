@@ -1,6 +1,9 @@
 #ifndef CLTJ_COMPACT_METATRIE_HASH_H
 #define CLTJ_COMPACT_METATRIE_HASH_H
 
+// before succ_support_v.hpp, which defines W as a macro
+#include <hashing/storage/packed_glgh.hpp>
+#include <hashing/mod_policies.hpp>
 #include <cds/succ_support_v.hpp>
 #include <cltj_config.hpp>
 #include <iostream>
@@ -46,7 +49,11 @@ class compact_metatrie_hash {
     //   4         cltj_index_metatrie_rb (X-CLTJ with root bitmap), one tag per index
     //   5         scheme C overlay with the root block out of L_plain (StepTableRbOverlay)
     // 0x...4A01.... : L_plain stored per level (leveled_seq); older indices must be rebuilt
+#ifdef CLTJ_MPHF_PACKED_G
+    static constexpr uint64_t format_magic = 0x48434C544A020000ULL;  // packed G
+#else
     static constexpr uint64_t format_magic = 0x48434C544A010000ULL;
+#endif
     static constexpr uint64_t format_tag = format_magic | Overlay::format_version;
 
     // The children of the root of a full trie live in a root_bitmap: its block is not in L_plain
@@ -54,7 +61,17 @@ class compact_metatrie_hash {
     static constexpr bool drops_root_labels = Overlay::drops_root_labels;
 
   private:
-    using mphf_type = hashing::MPHF<hashing::GlGhStorage, hashing::policies::QuotientKey>;
+#ifdef CLTJ_MPHF_PACKED_G
+    using mphf_storage = hashing::PackedGlGhStorage;  // G in 2 bits per vertex (one read per vertex)
+#else
+    using mphf_storage = hashing::GlGhStorage;  // Gl and Gh in two bitvectors (measured faster)
+#endif
+#ifdef CLTJ_MPHF_NATIVE_MOD
+    using mphf_mod = hashing::policies::NativeMod;
+#else
+    using mphf_mod = hashing::policies::FastMod;  // multiply-shift instead of 64-bit division
+#endif
+    using mphf_type = hashing::MPHF<mphf_storage, hashing::policies::QuotientKey, mphf_mod>;
 
     sdsl::bit_vector m_bv;  // LOUDS bitvector (B)
     leveled_seq m_seq_plain;  // L_plain: L without the blocks of hashed nodes, one width per level

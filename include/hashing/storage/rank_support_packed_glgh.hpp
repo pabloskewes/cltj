@@ -92,9 +92,9 @@ class rank_support_packed_glgh
          * Returns a 64-bit mask where bit 2k = 1 iff lane k is occupied
          * (G[k] != 3). This is the packed equivalent of ~(gl_word & gh_word) in GlGh
          */
-        static inline uint64_t compute_b_word(uint64_t W) {
+        static inline uint64_t compute_b_word(uint64_t w) {
             constexpr uint64_t EVEN = 0x5555555555555555ULL;
-            return (W & (W >> 1) & EVEN) ^ EVEN;
+            return (w & (w >> 1) & EVEN) ^ EVEN;
         }
 
         /**

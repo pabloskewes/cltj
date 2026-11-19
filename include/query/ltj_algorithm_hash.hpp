@@ -665,7 +665,7 @@ class ltj_algorithm_hash {
                         stats.path = IntersectionPath::MIXED;
                     // leap() is undefined on a hashed node: its children are in slot order.
                     if (!sorted_itrs.empty())
-                        stats.alternation_complexity = calculate_alternation_complexity(sorted_itrs, x_j);
+                        stats.alternation_complexity = calculate_alternation_complexity(std::vector<ltj_iter_type*>(sorted_itrs.begin(), sorted_itrs.end()), x_j);
                     record_stats(stats);
                 }
             }
