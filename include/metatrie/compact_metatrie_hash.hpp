@@ -18,6 +18,7 @@
 #include <metatrie/overlay/sep_bitmap.hpp>
 #include <metatrie/overlay/step_table.hpp>
 #include <metatrie/overlay/step_table_rb.hpp>
+#include <metatrie/leveled_seq.hpp>
 #include <sdsl/rank_support_v.hpp>
 #include <stdexcept>
 #include <util/instrument.hpp>
@@ -44,7 +45,8 @@ class compact_metatrie_hash {
     //   3         scheme C overlay (StepTableOverlay)
     //   4         cltj_index_metatrie_rb (X-CLTJ with root bitmap), one tag per index
     //   5         scheme C overlay with the root block out of L_plain (StepTableRbOverlay)
-    static constexpr uint64_t format_magic = 0x48434C544A000000ULL;
+    // 0x...4A01.... : L_plain stored per level (leveled_seq); older indices must be rebuilt
+    static constexpr uint64_t format_magic = 0x48434C544A010000ULL;
     static constexpr uint64_t format_tag = format_magic | Overlay::format_version;
 
     // The children of the root of a full trie live in a root_bitmap: its block is not in L_plain
@@ -55,7 +57,7 @@ class compact_metatrie_hash {
     using mphf_type = hashing::MPHF<hashing::GlGhStorage, hashing::policies::QuotientKey>;
 
     sdsl::bit_vector m_bv;  // LOUDS bitvector (B)
-    sdsl::int_vector<> m_seq_plain;  // L_plain: L without the blocks of hashed nodes
+    leveled_seq m_seq_plain;  // L_plain: L without the blocks of hashed nodes, one width per level
     // sdsl::rank_support_v<1> m_rank1;
     cds::succ_support_v<0> m_succ0;
     sdsl::select_support_mcl<0> m_select0;
@@ -102,10 +104,18 @@ class compact_metatrie_hash {
     void build_plain_overlay() {
         const size_type dropped = drops_root_labels ? children(0) : 0;
         const size_type plain_len = m_build_seq.size() - 1 - dropped;
-        m_seq_plain = sdsl::int_vector<>(plain_len, 0, m_build_seq.width());
+        sdsl::int_vector<> plain(plain_len, 0, m_build_seq.width());
         for (size_type i = 0; i < plain_len; i++)
-            m_seq_plain[i] = m_build_seq[dropped + i];
-        sdsl::util::bit_compress(m_seq_plain);
+            plain[i] = m_build_seq[dropped + i];
+        // Labels per BFS level, in L order; the dropped root block is the start of level 0.
+        std::vector<size_type> ends;
+        size_type acc = 0;
+        for (size_type c: labels_per_level()) {
+            acc += c;
+            ends.push_back(acc - std::min(acc, dropped));
+        }
+        ends.back() = plain_len;
+        m_seq_plain = leveled_seq(plain, ends);
 
         Overlay new_overlay;
         new_overlay.begin(m_bv.size(), plain_len);
@@ -118,6 +128,31 @@ class compact_metatrie_hash {
         m_overlay = std::move(new_overlay);
         m_overlay.finalize(m_bv, m_threshold);
         release_build_scratch();
+    }
+
+    //! Number of labels of each BFS level of the trie (level 0 = the children of the root)
+    std::vector<size_type> labels_per_level() const {
+        std::vector<size_type> counts;
+        const size_type num_zeros = count_bits(m_bv, 0);
+        std::vector<size_type> current_level = {0};
+        while (!current_level.empty()) {
+            std::vector<size_type> next_level;
+            size_type c = 0;
+            for (auto node : current_level) {
+                const size_type d = children(node);
+                c += d;
+                for (size_type n = 1; n <= d; n++) {
+                    if (node + 1 + n > num_zeros)
+                        break;
+                    const size_type child_node = child(node, n);
+                    if (child_node + 1 < m_bv.size())
+                        next_level.push_back(child_node);
+                }
+            }
+            counts.push_back(c);
+            current_level = std::move(next_level);
+        }
+        return counts;
     }
 
     void release_build_scratch() {
@@ -196,7 +231,7 @@ class compact_metatrie_hash {
 
     const sdsl::bit_vector& bv() const { return m_bv; }
 
-    const sdsl::int_vector<>& seq_plain() const { return m_seq_plain; }
+    const leveled_seq& seq_plain() const { return m_seq_plain; }
 
     const Overlay& overlay() const { return m_overlay; }
 
@@ -264,6 +299,9 @@ class compact_metatrie_hash {
         assert(r == m_overlay.dict_idx(node_pos) && "r belongs to another node");
         return m_mphfs[r].keys();
     }
+
+    //! The r-th MPHF (for statistics tools)
+    const mphf_type& mphf(size_type r) const { return m_mphfs[r]; }
 
     //! Number of keys of the MPHF of the hashed node at @p node_pos.
     uint32_t hash_size(size_type node_pos) const { return m_mphfs[m_overlay.dict_idx(node_pos)].n(); }
@@ -478,6 +516,7 @@ class compact_metatrie_hash {
 
         // 3. Reconstruct the LOUDS layout in BFS order
         bool in_partial_trie_first_level = is_partial_trie;
+        std::vector<size_type> plain_ends;  // plain_cursor at the end of every BFS level
         while (!current_level.empty()) {
             std::vector<size_type> next_level;
             for (auto old_pos : current_level) {
@@ -539,6 +578,7 @@ class compact_metatrie_hash {
                 }
             }
             in_partial_trie_first_level = false;
+            plain_ends.push_back(plain_cursor);
             current_level = std::move(next_level);
         }
 
@@ -552,8 +592,7 @@ class compact_metatrie_hash {
         sdsl::util::init_support(m_succ0, &m_bv);
         sdsl::util::init_support(m_select0, &m_bv);
 
-        m_seq_plain.swap(new_plain);
-        sdsl::util::bit_compress(m_seq_plain);
+        m_seq_plain = leveled_seq(new_plain, plain_ends);
 
         m_mphfs.swap(new_mphfs);
         m_overlay = std::move(new_overlay);
@@ -673,16 +712,26 @@ class compact_metatrie_hash {
     pair<uint32_t, uint32_t> binary_search_seek(uint32_t val, uint32_t i, uint32_t f, size_type off) const {
         if (plain_label(f, off) < val)
             return make_pair(0, f + 1);
-        uint32_t mid;
-        while (i < f) {
-            mid = (i + f) / 2;
-            if (plain_label(mid, off) < val) {
-                i = mid + 1;
-            } else {
-                f = mid;
+        // Galloping from i (where the previous leap ended): probes i, i+1, i+2, i+4, ...,
+        // then a binary search in the last interval. Most leaps advance one or two positions.
+        size_type lo = i, hi = i, step = 1;
+        while (plain_label(hi, off) < val) {
+            lo = hi + 1;
+            hi = i + step;
+            step <<= 1;
+            if (hi >= f) {
+                hi = f;
+                break;
             }
         }
-        return make_pair(plain_label(i, off), i);
+        while (lo < hi) {
+            const size_type mid = (lo + hi) / 2;
+            if (plain_label(mid, off) < val)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return make_pair(plain_label(lo, off), lo);
     }
 
     void print() const {
