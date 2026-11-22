@@ -25,7 +25,8 @@
  * Usage: bench-lists random|<triples-file> [out.csv] [pairs=20] [kmax=22] [t=1024]
  * Output: one CSV line per (source, k_m, k_n, format, mode) with the mean m and n of the pairs,
  * the mean intersection size, and the mean time per short-list element in ns, warm (the pair
- * repeated until 2 ms have passed) and cold (a 64 MB buffer is read before a single run).
+ * repeated until 2 ms have passed) and cold (median of 5 single runs, each after reading a
+ * 64 MB buffer to evict the caches).
  */
 #include <hashing/storage/glgh.hpp>
 #include <hashing/mod_policies.hpp>
@@ -233,10 +234,16 @@ using clk = std::chrono::steady_clock;
 
 template <class F>
 static void time_op(F f, double& warm_ns, double& cold_ns, uint64_t& result) {
-    flush_caches();
-    auto t0 = clk::now();
-    result = f();
-    cold_ns = std::chrono::duration<double, std::nano>(clk::now() - t0).count();
+    // cold: median of 5 single runs, each after evicting the caches
+    double cold[5];
+    for (int k = 0; k < 5; ++k) {
+        flush_caches();
+        auto t0 = clk::now();
+        result = f();
+        cold[k] = std::chrono::duration<double, std::nano>(clk::now() - t0).count();
+    }
+    std::sort(cold, cold + 5);
+    cold_ns = cold[2];
     uint64_t reps = 0;
     auto t1 = clk::now();
     double el = 0;
