@@ -167,6 +167,10 @@ target_compile_definitions(bench-query-hcltj-c PRIVATE ADAPTIVE=1)
 add_hcltj_c_rb_executable(bench-query-hcltj src/bench/bench-query-hcltj.cpp bench)
 target_compile_definitions(bench-query-hcltj-c-rb PRIVATE ADAPTIVE=1)
 
+# Ablation: intersection of two lists in the formats of CLTJ, CLTJ-EF and H-CLTJ
+add_cltj_executable(bench-lists src/bench/bench-lists.cpp bench)
+set_target_properties(bench-lists PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
 add_cltj_executable(bench-query-hcltj-c-rb-mm src/bench/bench-query-hcltj.cpp bench)
 target_compile_definitions(bench-query-hcltj-c-rb-mm PRIVATE ADAPTIVE=1 CLTJ_OVERLAY_STEP_TABLE CLTJ_ROOT_BITMAP LTJ26_MIXED_MIN)
 set_target_properties(bench-query-hcltj-c-rb-mm PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
