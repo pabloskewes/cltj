@@ -1,61 +1,67 @@
 #!/usr/bin/env python3
-"""pgfplots figure(s) from the CSV of bench-lists.
+"""pgfplots figure from the CSV(s) of bench-lists.
 
-Usage: plot-lists.py <csv> [<csv> ...] [--out fig-lists.tex] [--ms 4,10,16] [--cost warm|cold]
+Usage: plot-lists.py <csv> [<csv> ...] [--out fig-lists.tex] [--ms 4,8,12,16]
+                     [--rows random:search,triples:leap] [--cost warm|cold]
 
-One panel per (source, mode): x = log2(n), y = ns per element of the short list (log scale);
-one color per format and one line style per m = 2^k (only the k given in --ms).
+A grid of small panels: one row per (source, mode) in --rows, one column per m = 2^k in --ms.
+Each panel has x = log2(n), y = ns per element of the short list (log scale), one curve per
+format.
 """
 import argparse
 import csv
 from collections import defaultdict
 
-FMT = [("plain-bin", "\\cltj{} (binary)", "gray"), ("plain-gal", "\\cltj{}", "orange!90!black"),
-       ("ef", "\\efcltj{}", "teal"), ("hash", "\\hcltj{}", "red")]
-STY = ["solid", "dashed", "dotted", "dashdotted"]
-MARK = ["*", "square*", "triangle*", "diamond*"]
+FMT = [("plain-bin", "\\cltj{} (binary search)", "gray", "*"),
+       ("plain-gal", "\\cltj{} (galloping)", "orange!90!black", "square*"),
+       ("ef", "\\efcltj{}", "teal", "diamond*"),
+       ("hash", "\\hcltj{}", "red", "triangle*")]
+SRC = {"random": "random lists", "triples": "Wikidata lists"}
+MODE = {"search": "search", "leap": "leapfrog"}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv", nargs="+")
     ap.add_argument("--out", default="fig-lists.tex")
-    ap.add_argument("--ms", default="4,10,16")
-    ap.add_argument("--cost", default="cold", choices=["warm", "cold"])
+    ap.add_argument("--ms", default="4,8,12,16")
+    ap.add_argument("--rows", default="random:search,triples:leap")
+    ap.add_argument("--cost", default="warm", choices=["warm", "cold"])
     a = ap.parse_args()
     ms = [int(x) for x in a.ms.split(",")]
-    D = defaultdict(dict)  # (source, mode) -> (fmt, km) -> [(kn, y)]
+    rows = [tuple(r.split(":")) for r in a.rows.split(",")]
+    D = defaultdict(list)  # (source, mode, fmt, km) -> [(kn, y)]
     for fn in a.csv:
         for r in csv.DictReader(open(fn)):
             km, kn = int(r["km"]), int(r["kn"])
-            if km not in ms or kn <= km:
-                continue
-            y = float(r[a.cost + "_ns_per_elem"])
-            D[(r["source"], r["mode"])].setdefault((r["format"], km), []).append((kn, y))
-    panels = sorted(D, key=lambda k: (k[1] != "search", k[0] != "random"))
+            if km in ms and kn > km:
+                D[(r["source"], r["mode"], r["format"], km)].append((kn, float(r[a.cost + "_ns_per_elem"])))
+    common = ("width=0.27\\textwidth, height=3.9cm, ymode=log, tick label style={font=\\tiny},"
+              " label style={font=\\scriptsize}, title style={font=\\scriptsize}, grid=major,"
+              " grid style={gray!20}, xmin=9.5, xmax=24.5, xtick={10,14,18,22}, log ticks with fixed point")
     out = ["\\begin{figure*}[t]", "\\centering"]
-    for pi, key in enumerate(panels):
-        src, mode = key
-        title = f"{'Random lists' if src == 'random' else 'Wikidata lists'}, {'search' if mode == 'search' else 'leapfrog'}"
-        out.append("\\begin{tikzpicture}\n\\begin{semilogyaxis}[width=0.5\\textwidth, height=5cm,"
-                   f" title={{{title}}}, title style={{font=\\small}},\n"
-                   "  xlabel={$\\log_2 n$}, ylabel={ns per element of the short list},"
-                   " tick label style={font=\\scriptsize}, label style={font=\\small}, grid=major, grid style={gray!20}"
-                   + (", legend style={font=\\tiny, at={(0.02,0.98)}, anchor=north west}, legend columns=2" if pi == 0 else "")
-                   + "]")
-        for fi, (f, name, col) in enumerate(FMT):
-            for mi, km in enumerate(ms):
-                pts = sorted(D[key].get((f, km), []))
-                if not pts:
-                    continue
-                coords = " ".join(f"({kn},{y:.2f})" for kn, y in pts)
-                out.append(f"\\addplot[{col}, {STY[mi % len(STY)]}, mark={MARK[fi]}, mark size=1.1pt] coordinates {{{coords}}};")
-                if pi == 0:
-                    out.append(f"\\addlegendentry{{{name}, $m=2^{{{km}}}$}}")
-        out.append("\\end{semilogyaxis}\n\\end{tikzpicture}" + ("\\hfill" if pi % 2 == 0 else "\\\\[2mm]"))
-    out.append("\\caption{Time per element of the short list to intersect a list of length $m$ with one "
-               "of length $n \\ge t$, for several $m$, in the formats of each index ("
-               + a.cost + " caches).}")
+    for ri, (src, mode) in enumerate(rows):
+        for ci, km in enumerate(ms):
+            opts = [common, f"title={{{SRC.get(src, src)}, {MODE.get(mode, mode)}, $m=2^{{{km}}}$}}"]
+            if ri == len(rows) - 1:
+                opts.append("xlabel={$\\log_2 n$}")
+            if ci == 0:
+                opts.append("ylabel={ns per element}")
+            if ri == 0 and ci == 0:
+                opts.append("legend to name=listslegend, legend columns=4, legend style={font=\\scriptsize, draw=none}")
+            out.append("\\begin{tikzpicture}\\begin{axis}[" + ", ".join(opts) + "]")
+            for f, name, col, mk in FMT:
+                pts = sorted(D.get((src, mode, f, km), []))
+                if pts:
+                    out.append(f"\\addplot[{col}, mark={mk}, mark size=1pt] coordinates {{"
+                               + " ".join(f"({kn},{y:.2f})" for kn, y in pts) + "};")
+                    if ri == 0 and ci == 0:
+                        out.append(f"\\addlegendentry{{{name}}}")
+            out.append("\\end{axis}\\end{tikzpicture}" + ("\\hfill" if ci < len(ms) - 1 else "\\\\[1mm]"))
+    out.append("\\ref{listslegend}")
+    out.append("\\caption{Time per element of the short list to intersect a list of length $m$ with a list of "
+               "length $n \\ge t$, in the list formats of each index (" + a.cost + " caches). "
+               "Lists with fewer than $t=1024$ elements are plain arrays with galloping in \\efcltj{} and \\hcltj{}.}")
     out.append("\\label{fig:lists}\n\\end{figure*}")
     open(a.out, "w").write("\n".join(out) + "\n")
 
