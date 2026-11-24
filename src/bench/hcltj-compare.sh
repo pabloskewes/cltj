@@ -20,14 +20,20 @@
 #   EF_THRESHOLDS  Elias-Fano thresholds to try besides 1024, e.g. "64 256 4096 16384 65536";
 #               each adds cltj-ef-t<N> and xcltj-ef-t<N> (binaries build-/bench-query-{x,}cltj-ef-t<N>
 #               in UP, compiled with CLTJ_EF_LONG=N)
-#   VARIANTS    subset to run, among: hc hc-nohash hc-orig cltj xcltj cltj-ef xcltj-ef
+#   NUMA        command prefix for builds and queries, e.g. "numactl --cpunodebind=0 --membind=0"
+#               (pins each process and its memory to one socket, so that runs on a multi-socket
+#               machine do not differ by where the index happens to be allocated)
+#   UP_ORIG     build-{cltj,xcltj} and bench-query-{cltj,xcltj} of the original upstream tree,
+#               for the variants cltj-orig and xcltj-orig
+#   VARIANTS    subset to run, among: hc hc-nohash hc-orig cltj xcltj cltj-ef xcltj-ef cltj-orig
+#               xcltj-orig cltj-ef-t<N> xcltj-ef-t<N>
 #
 # Indices already present in <work> are reused (delete them to rebuild). Results go to
 # <work>/res/<variant>.L<limit>.r<rep>.txt, one line "query;results;nanoseconds" per query;
 # the repetitions are interleaved across variants. Summarize with hcltj-compare.py.
 
 set -e
-if [ $# -lt 3 ]; then sed -n 2,28p "$0"; exit 1; fi
+if [ $# -lt 3 ]; then sed -n 2,34p "$0"; exit 1; fi
 WORK=$1; DATA=$2; QUERIES=$3
 REPS=${4:-3}; LIMITS=${5:-"1000 0"}; TIMEOUT=${6:-600}
 NEW=${NEW:-./build/bench}; THRESHOLD=${THRESHOLD:-1000}
@@ -55,7 +61,7 @@ build_hc() {  # name bindir index extra-args...
     fi
     if [ ! -f "$idx" ]; then
         log "build $name -> $idx"
-        $TIMEV "$dir/build-hcltj-c-rb" "$IN" -o "$idx" "$@" > "$WORK/logs/build-$name.log" 2>&1
+        $TIMEV $NUMA "$dir/build-hcltj-c-rb" "$IN" -o "$idx" "$@" > "$WORK/logs/build-$name.log" 2>&1
     fi
     QBIN[$name]="$dir/bench-query-hcltj-c-rb"; IDX[$name]="$idx"
 }
@@ -77,12 +83,29 @@ for V in $VARIANTS; do
     fi
     if [ ! -f "$IN.$V" ]; then
         log "build $V -> $IN.$V"
-        $TIMEV "$UP/build-$V" "$IN" > "$WORK/logs/build-$V.log" 2>&1
+        $TIMEV $NUMA "$UP/build-$V" "$IN" > "$WORK/logs/build-$V.log" 2>&1
     fi
     QBIN[$V]="$UP/bench-query-$V"; IDX[$V]="$IN.$V"
 done
 
-log "variants: ${!QBIN[*]}"
+# Original CLTJ/xCLTJ (another build folder, UP_ORIG): their builders also write <input>.cltj and
+# <input>.xcltj, so they get their own symlink to the dataset in <work>/orig.
+for V in $VARIANTS; do
+    case $V in cltj-orig|xcltj-orig) ;; *) continue ;; esac
+    B=${V%-orig}
+    if [ -z "$UP_ORIG" ] || [ ! -x "$UP_ORIG/build-$B" ] || [ ! -x "$UP_ORIG/bench-query-$B" ]; then
+        log "skip $V: no binaries in UP_ORIG='$UP_ORIG'"; continue
+    fi
+    mkdir -p "$WORK/orig"
+    [ -e "$WORK/orig/data.txt" ] || ln -s "$(readlink "$IN")" "$WORK/orig/data.txt"
+    if [ ! -f "$WORK/orig/data.txt.$B" ]; then
+        log "build $V -> $WORK/orig/data.txt.$B"
+        $TIMEV $NUMA "$UP_ORIG/build-$B" "$WORK/orig/data.txt" > "$WORK/logs/build-$V.log" 2>&1
+    fi
+    QBIN[$V]="$UP_ORIG/bench-query-$B"; IDX[$V]="$WORK/orig/data.txt.$B"
+done
+
+log "variants: ${!QBIN[*]}${NUMA:+ (prefix: $NUMA)}"
 for V in "${!QBIN[@]}"; do echo "$V $(stat -c %s "${IDX[$V]}")"; done | sort > "$WORK/res/sizes.txt"
 for L in $LIMITS; do
     for r in $(seq 1 "$REPS"); do
@@ -91,7 +114,7 @@ for L in $LIMITS; do
             OUTF="$WORK/res/$V.L$L.r$r.txt"
             if [ -s "$OUTF" ] && grep -q '^DONE$' "$OUTF"; then continue; fi
             log "run $V limit=$L rep=$r"
-            "${QBIN[$V]}" "${IDX[$V]}" "$WORK/queries.txt" "$L" star "$TIMEOUT" > "$OUTF.tmp" 2> "$WORK/logs/$V.L$L.r$r.err" || true
+            $NUMA "${QBIN[$V]}" "${IDX[$V]}" "$WORK/queries.txt" "$L" star "$TIMEOUT" > "$OUTF.tmp" 2> "$WORK/logs/$V.L$L.r$r.err" || true
             echo DONE >> "$OUTF.tmp"; mv "$OUTF.tmp" "$OUTF"
         done
     done
