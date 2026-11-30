@@ -25,6 +25,8 @@
 #               machine do not differ by where the index happens to be allocated)
 #   UP_ORIG     build-{cltj,xcltj} and bench-query-{cltj,xcltj} of the original upstream tree,
 #               for the variants cltj-orig and xcltj-orig
+#   HC_TAG, HC_QSUFFIX  run the hc-t<N> indices (which must already exist) with the query binary
+#               bench-query-hcltj-c-rb<HC_QSUFFIX> (e.g. -ss), as variants <HC_TAG>-t<N> (e.g. hcss)
 #   VARIANTS    subset to run, among: hc hc-nohash hc-orig cltj xcltj cltj-ef xcltj-ef cltj-orig
 #               xcltj-orig cltj-ef-t<N> xcltj-ef-t<N>
 #
@@ -71,6 +73,15 @@ for T in $THRESHOLDS; do
     VARIANTS="$VARIANTS hc-t$T"
     build_hc "hc-t$T" "$NEW" "$IN.hcltj-t$T" -t "$T"
 done
+if [ -n "$HC_TAG" ]; then
+    for T in $THRESHOLDS; do
+        V="$HC_TAG-t$T"; VARIANTS="${VARIANTS/ hc-t$T/} $V"
+        if [ -f "$IN.hcltj-t$T" ] && [ -x "$NEW/bench-query-hcltj-c-rb$HC_QSUFFIX" ]; then
+            QBIN[$V]="$NEW/bench-query-hcltj-c-rb$HC_QSUFFIX"; IDX[$V]="$IN.hcltj-t$T"
+        else log "skip $V: no index $IN.hcltj-t$T or no binary bench-query-hcltj-c-rb$HC_QSUFFIX"; fi
+        unset "QBIN[hc-t$T]"
+    done
+fi
 want hc-nohash && build_hc hc-nohash "$NEW" "$IN.hcltj-nohash" -t 4000000000
 if want hc-orig; then
     if [ -n "$ORIG" ]; then build_hc hc-orig "$ORIG" "$IN.hcltj-orig" -t "$THRESHOLD"; else log "skip hc-orig: ORIG unset"; fi
@@ -106,7 +117,10 @@ for V in $VARIANTS; do
 done
 
 log "variants: ${!QBIN[*]}${NUMA:+ (prefix: $NUMA)}"
-for V in "${!QBIN[@]}"; do echo "$V $(stat -c %s "${IDX[$V]}")"; done | sort > "$WORK/res/sizes.txt"
+# sizes.txt keeps the variants of earlier runs in the same <work>
+{ for V in "${!QBIN[@]}"; do echo "$V $(stat -c %s "${IDX[$V]}")"; done
+  [ -f "$WORK/res/sizes.txt" ] && cat "$WORK/res/sizes.txt"; } | sort -u -k1,1 > "$WORK/res/sizes.txt.new"
+mv "$WORK/res/sizes.txt.new" "$WORK/res/sizes.txt"
 for L in $LIMITS; do
     for r in $(seq 1 "$REPS"); do
         for V in $VARIANTS; do

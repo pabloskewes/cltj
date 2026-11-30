@@ -179,6 +179,11 @@ add_cltj_executable(bench-query-hcltj-c-rb-ss src/bench/bench-query-hcltj.cpp be
 target_compile_definitions(bench-query-hcltj-c-rb-ss PRIVATE ADAPTIVE=1 CLTJ_OVERLAY_STEP_TABLE CLTJ_ROOT_BITMAP LTJ26_MIXED_MIN LTJ26_SORTED_SCAN)
 set_target_properties(bench-query-hcltj-c-rb-ss PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+# Same as -ss, with the native 64-bit modulo instead of Lemire's fast remainder in the MPHF probes
+add_cltj_executable(bench-query-hcltj-c-rb-ss-nm src/bench/bench-query-hcltj.cpp bench)
+target_compile_definitions(bench-query-hcltj-c-rb-ss-nm PRIVATE ADAPTIVE=1 CLTJ_OVERLAY_STEP_TABLE CLTJ_ROOT_BITMAP LTJ26_MIXED_MIN LTJ26_SORTED_SCAN CLTJ_MPHF_NATIVE_MOD)
+set_target_properties(bench-query-hcltj-c-rb-ss-nm PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
 add_cltj_executable(bench-query-hcltj-global src/bench/bench-query-hcltj.cpp bench)
 target_compile_definitions(bench-query-hcltj-global PRIVATE ADAPTIVE=0)
 
