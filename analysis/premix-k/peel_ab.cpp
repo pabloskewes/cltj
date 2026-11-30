@@ -8,6 +8,7 @@
 // Usage: peel_ab <n> <w> <c> <hash> <key reps> <ab seeds> [eps]
 // eps > 0: segments of sizes ~(1 - eps, 1, 1 + eps) * c n / 3 instead of three consecutive primes
 // Prints, per key set and seed, the number of edges peeled.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
