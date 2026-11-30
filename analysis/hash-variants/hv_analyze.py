@@ -18,6 +18,7 @@ from collections import defaultdict
 
 TRIPLES = 767075332
 BASE_BT = 19.851
+PER_SEG = {"L3", "L3n", "L3s", "L3r", "T3"}  # one mixer per segment: the paper rule does not apply
 
 
 def isprime(v):
@@ -66,6 +67,8 @@ def main():
         for key, n in nodes.items():
             wp = wpaper(n)
             for k in kinds:
+                if k in PER_SEG:
+                    continue
                 if (key, k, "paper") in by:
                     continue
                 src = "29" if wp == 29 else ("32" if wp == 32 else None)

@@ -108,6 +108,9 @@ struct Fam {
             seg[0] = nextprime(target);
             seg[1] = nextprime(seg[0] + 1);
             seg[2] = nextprime(seg[1] + 1);
+        } else if (getenv("HV_EQUAL_M_AS_PRIMES")) {  // control: same m as three consecutive primes
+            uint64_t p0 = nextprime(target), p1 = nextprime(p0 + 1), p2 = nextprime(p1 + 1);
+            seg[0] = seg[1] = seg[2] = (p0 + p1 + p2 + 2) / 3;
         } else {
             seg[0] = seg[1] = seg[2] = target;
         }
