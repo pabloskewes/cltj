@@ -48,6 +48,16 @@ modes = list(dict.fromkeys(r['mode'] for r in rows))
 by = defaultdict(dict)
 for r in rows:
     by[(r['fam'], r['idx'])][r['mode']] = r
+# peel_real skips a mode whose build equals another one's; fill it in with that row (w = 29: w29, w >= 32: p32).
+for v in by.values():
+    r0 = v['p32']
+    n, mn, mx = int(r0['n']), int(r0['min']), int(r0['max'])
+    wr, lp8 = max(1, (mx - mn).bit_length()), (p0(n) - 1).bit_length() + 8
+    for m in modes:
+        if m not in v:
+            wm = {'paper': max(29, lp8), 'range': wr, 'paperrange': max(wr, lp8)}[m]
+            src = 'w29' if wm == 29 else 'p32'
+            v[m] = dict(v[src], mode=m, filled=src)
 K = sum(int(v[modes[0]]['n']) for v in by.values())
 print(f'nodes {len(by)} keys {K}')
 
@@ -55,6 +65,9 @@ check = 0
 qbits = defaultdict(float)
 for key, ms in by.items():
     for m, r in ms.items():
+        if 'filled' in r:
+            qbits[m] += float(r['q_bits']) * int(r['n']) if r['ok'] == '1' else max(1, (((1 << int(r['w'])) - 1) // p0(int(r['n']))).bit_length()) * int(r['n'])
+            continue
         n, w = int(r['n']), int(r['w'])
         an = max(1, (((1 << w) - 1) // p0(n)).bit_length())
         if r['ok'] == '1':
@@ -66,16 +79,20 @@ for key, ms in by.items():
 print(f'built nodes whose measured quotient width differs from the analytic one by > 0.5 bit: {check}')
 
 print()
-print(f'{"mode":11}{"built":>7}{"failed":>7}{"fail keys":>12}{"retry>0":>8}{"fallback":>9}{"resid keys":>11}'
-      f'{"try0 full":>10}{"lin3 full":>10}{"fn":>4}{"fp":>4}{"fp tested":>12}{"recon":>6}')
+print('per mode over all nodes; "own" = rows this mode built itself, the rest are filled from w29 or p32;'
+      ' lin3 full counts nodes with a lin3 peel (none when filled from p32)')
+print(f'{"mode":11}{"own":>6}{"built":>7}{"failed":>7}{"fail keys":>12}{"retry>0":>8}{"fallback":>9}{"resid keys":>11}'
+      f'{"try0 full":>10}{"lin3 full":>12}{"fn":>4}{"fp":>4}{"fp tested":>12}{"recon":>6}')
 for m in modes:
     rs = [v[m] for v in by.values() if m in v]
     ok = [r for r in rs if r['ok'] == '1']
     bad = [r for r in rs if r['ok'] != '1']
     full0 = sum(int(r['peeled_try0']) == int(r['n']) for r in rs)
-    lin3 = sum(int(r['lin3_try0']) == int(r['n']) for r in rs) if m != 'p32' else -1
-    print(f'{m:11}{len(ok):7}{len(bad):7}{sum(int(r["n"]) for r in bad):12}{sum(r["retry"] != "0" for r in ok):8}'
-          f'{sum(r["residual"] != "0" for r in ok):9}{sum(int(r["residual"]) for r in ok):11}{full0:10}{lin3:10}'
+    l3 = [r for r in rs if r.get('filled') != 'p32']
+    lin3 = f"{sum(int(r['lin3_try0']) == int(r['n']) for r in l3)}/{len(l3)}" if m != 'p32' else '-'
+    own = sum('filled' not in r for r in rs)
+    print(f'{m:11}{own:6}{len(ok):7}{len(bad):7}{sum(int(r["n"]) for r in bad):12}{sum(r["retry"] != "0" for r in ok):8}'
+          f'{sum(r["residual"] != "0" for r in ok):9}{sum(int(r["residual"]) for r in ok):11}{full0:10}{lin3:>12}'
           f'{sum(int(r["fn"]) for r in ok):4}{sum(int(r["fp"]) for r in ok):4}{sum(int(r["fp_tested"]) for r in ok):12}'
           f'{sum(int(r["recon_bad"]) for r in ok):6}')
 
@@ -84,6 +101,8 @@ print('nodes that failed or needed the fallback, per mode (n, Q = 2^w / p0, retr
 for m in modes:
     for v in sorted(by.values(), key=lambda v: -int(v[m]['n'])):
         r = v[m]
+        if 'filled' in r:
+            continue
         if r['ok'] != '1' or r['residual'] != '0' or (m != 'p32' and r['lin3_try0'] != r['n']):
             n = int(r['n'])
             left_lin = n - int(r['lin_try0']) if m != 'p32' else n - int(r['peeled_try0'])
